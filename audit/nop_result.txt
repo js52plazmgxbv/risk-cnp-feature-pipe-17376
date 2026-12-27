@@ -1,0 +1,260 @@
+ Container ch17376-db-1 Running 
+ Container ch17376-db-1 Waiting 
+ Container ch17376-db-1 Healthy 
+ Container ch17376-grader-run-217a29ca861c Creating 
+ Container ch17376-grader-run-217a29ca861c Created 
+.FFFFFFF                                                                 [100%]
+=================================== FAILURES ===================================
+______________ test_m2_validate_raw_event_priority_and_boundaries ______________
+
+    def test_m2_validate_raw_event_priority_and_boundaries() -> None:
+        """M2: validate_raw_event enforces priority order and exact field boundaries."""
+        as_of = parse_utc_iso(DEFAULT_CLOCK_ISO)
+        good = {
+            "raw_id": 1,
+            "txn_id": "TXN-UNIT-01",
+            "card_hash": "crd_0001",
+            "card_bin": "411111",
+            "device_id": "dev_0001",
+            "ip_address": "10.1.1.10",
+            "merchant_id": "mch_001",
+            "currency": "USD",
+            "amount_minor": 1500,
+            "event_ts_raw": "2026-01-10T00:00:00+00:00",
+        }
+>       clean, err = validate_raw_event(good, as_of_ts=as_of)
+
+/tests/test_outputs.py:61: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+row = {'amount_minor': 1500, 'card_bin': '411111', 'card_hash': 'crd_0001', 'currency': 'USD', ...}
+
+    def validate_raw_event(
+        row: dict[str, Any],
+        *,
+        as_of_ts: datetime,
+    ) -> tuple[dict[str, Any] | None, tuple[str, str] | None]:
+        """Validate a raw CNP event dict against schema and virtual clock rules.
+    
+        Returns (clean_record, None) when valid, or (None, (error_code, error_detail))
+        when corrupt and eligible for quarantine in pipeline_dlq.
+        """
+>       raise NotImplementedError("M2 stage ingest.validate_raw_event not yet implemented")
+E       NotImplementedError: M2 stage ingest.validate_raw_event not yet implemented
+
+environment/app/stages/ingest.py:22: NotImplementedError
+_______________ test_m2_ingest_dlq_conservation_and_idempotency ________________
+
+seeded_db = <function db_transaction at 0x7ff19571cea0>
+
+    def test_m2_ingest_dlq_conservation_and_idempotency(seeded_db: Any) -> None:
+        """M2: Ingest enforces 4,500 == 4,410 + 90 conservation, error codes, and idempotency."""
+        as_of = parse_utc_iso(DEFAULT_CLOCK_ISO)
+        with seeded_db() as conn:
+>           res1 = run_ingest_stage(conn, as_of_ts=as_of)
+
+/tests/test_outputs.py:86: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+conn = <pg8000.dbapi.Connection object at 0x7ff194c6bc50>
+
+    def run_ingest_stage(
+        conn: Any,
+        *,
+        as_of_ts: datetime | None = None,
+    ) -> dict[str, int]:
+        """Validate all raw_cnp_events and idempotently upsert clean_transactions & pipeline_dlq.
+    
+        Must enforce exact row conservation: input_rows == valid_rows + dlq_rows.
+        """
+>       raise NotImplementedError("M2 stage ingest.run_ingest_stage not yet implemented")
+E       NotImplementedError: M2 stage ingest.run_ingest_stage not yet implemented
+
+environment/app/stages/ingest.py:34: NotImplementedError
+________ test_m3_pit_features_zero_future_leakage_across_all_4410_txns _________
+
+seeded_db = <function db_transaction at 0x7ff19571cea0>
+
+    def test_m3_pit_features_zero_future_leakage_across_all_4410_txns(seeded_db: Any) -> None:
+        """M3: Every one of 4,410 txns matches strict event_ts < txn_ts oracle with 0 leaks."""
+        as_of = parse_utc_iso(DEFAULT_CLOCK_ISO)
+        with seeded_db() as conn:
+>           run_ingest_stage(conn, as_of_ts=as_of)
+
+/tests/test_outputs.py:135: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+conn = <pg8000.dbapi.Connection object at 0x7ff1954ce5d0>
+
+    def run_ingest_stage(
+        conn: Any,
+        *,
+        as_of_ts: datetime | None = None,
+    ) -> dict[str, int]:
+        """Validate all raw_cnp_events and idempotently upsert clean_transactions & pipeline_dlq.
+    
+        Must enforce exact row conservation: input_rows == valid_rows + dlq_rows.
+        """
+>       raise NotImplementedError("M2 stage ingest.run_ingest_stage not yet implemented")
+E       NotImplementedError: M2 stage ingest.run_ingest_stage not yet implemented
+
+environment/app/stages/ingest.py:34: NotImplementedError
+____________________ test_m3_pit_features_idempotent_replay ____________________
+
+seeded_db = <function db_transaction at 0x7ff19571cea0>
+
+    def test_m3_pit_features_idempotent_replay(seeded_db: Any) -> None:
+        """M3: Re-running pit_features yields identical feature table SHA-256."""
+        as_of = parse_utc_iso(DEFAULT_CLOCK_ISO)
+        with seeded_db() as conn:
+>           run_ingest_stage(conn, as_of_ts=as_of)
+
+/tests/test_outputs.py:188: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+conn = <pg8000.dbapi.Connection object at 0x7ff1954cea20>
+
+    def run_ingest_stage(
+        conn: Any,
+        *,
+        as_of_ts: datetime | None = None,
+    ) -> dict[str, int]:
+        """Validate all raw_cnp_events and idempotently upsert clean_transactions & pipeline_dlq.
+    
+        Must enforce exact row conservation: input_rows == valid_rows + dlq_rows.
+        """
+>       raise NotImplementedError("M2 stage ingest.run_ingest_stage not yet implemented")
+E       NotImplementedError: M2 stage ingest.run_ingest_stage not yet implemented
+
+environment/app/stages/ingest.py:34: NotImplementedError
+__________ test_m4_versioned_dispute_labels_and_snapshot_immutability __________
+
+seeded_db = <function db_transaction at 0x7ff19571cea0>
+
+    def test_m4_versioned_dispute_labels_and_snapshot_immutability(seeded_db: Any) -> None:
+        """M4: T+15..T+60 versioned cuts match oracle and keep archived snapshot SHA-256 immutable."""
+        as_of = parse_utc_iso(DEFAULT_CLOCK_ISO)
+        with seeded_db() as conn:
+>           run_ingest_stage(conn, as_of_ts=as_of)
+
+/tests/test_outputs.py:200: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+conn = <pg8000.dbapi.Connection object at 0x7ff1954cfe30>
+
+    def run_ingest_stage(
+        conn: Any,
+        *,
+        as_of_ts: datetime | None = None,
+    ) -> dict[str, int]:
+        """Validate all raw_cnp_events and idempotently upsert clean_transactions & pipeline_dlq.
+    
+        Must enforce exact row conservation: input_rows == valid_rows + dlq_rows.
+        """
+>       raise NotImplementedError("M2 stage ingest.run_ingest_stage not yet implemented")
+E       NotImplementedError: M2 stage ingest.run_ingest_stage not yet implemented
+
+environment/app/stages/ingest.py:34: NotImplementedError
+__________ test_m4_api_3x_sequential_and_16way_concurrent_idempotency __________
+
+seeded_db = <function db_transaction at 0x7ff19571cea0>, live_api_port = 59515
+
+    def test_m4_api_3x_sequential_and_16way_concurrent_idempotency(
+        seeded_db: Any, live_api_port: int
+    ) -> None:
+        """M4: 3x sequential and 16-way concurrent POST /api/v1/pipeline/run yield identical tables."""
+>       verify_api_sequential_and_16way_concurrent(seeded_db, live_api_port)
+
+/tests/test_outputs.py:208: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+db_factory = <function db_transaction at 0x7ff19571cea0>, port = 59515
+
+    def verify_api_sequential_and_16way_concurrent(db_factory: Any, port: int) -> None:
+        """Assert 3x sequential and 16-way concurrent POST /api/v1/pipeline/run idempotency."""
+        status, health = http_json(port, "GET", "/health")
+        assert status == 200 and health["status"] == "ok"
+    
+        seq_digests: list[dict[str, str]] = []
+        for idx in range(3):
+            st, body = http_json(
+                port,
+                "POST",
+                "/api/v1/pipeline/run",
+                {"cut_days": [15, 30, 45, 60], "idempotency_key": f"seq-run-{idx}"},
+            )
+>           assert st == 200 and body["status"] == "ok"
+E           AssertionError
+
+/tests/api_assertions.py:95: AssertionError
+_______________ test_m4_direct_pipeline_orchestration_invariants _______________
+
+clean_db = <function db_transaction at 0x7ff19571cea0>
+
+    def test_m4_direct_pipeline_orchestration_invariants(clean_db: Any) -> None:
+        """M4: run_pipeline executes cleanly on a compact fresh scenario with strict invariants."""
+        as_of = datetime(2026, 3, 15, 0, 0, 0, tzinfo=UTC)
+        t0 = datetime(2026, 1, 1, 10, 0, 0, tzinfo=UTC)
+        with clean_db() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "INSERT INTO raw_cnp_events (raw_id, txn_id, card_hash, card_bin, device_id, "
+                "ip_address, merchant_id, currency, amount_minor, event_ts_raw, payload_json) "
+                "VALUES "
+                "(1, 'TXN-MINI-1', 'crd_m1', '411111', 'dev_m1', '10.0.0.1', 'mch_1', "
+                "'USD', 1000, %s, '{}'::jsonb), "
+                "(2, 'TXN-MINI-2', 'crd_m1', '411111', 'dev_m1', '10.0.0.1', 'mch_1', "
+                "'USD', 2000, %s, '{}'::jsonb), "
+                "(3, 'TXN-MINI-BAD', 'crd_m1', 'BADBIN', 'dev_m1', '10.0.0.1', 'mch_1', "
+                "'USD', 3000, %s, '{}'::jsonb)",
+                (t0.isoformat(), t0.isoformat(), t0.isoformat()),
+            )
+            cur.close()
+>           out = run_pipeline(conn, cut_days=[15, 60], as_of_ts=as_of)
+
+/tests/test_outputs.py:230: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+environment/app/pipeline.py:25: in run_pipeline
+    return run_legacy_backfill(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+conn = <pg8000.dbapi.Connection object at 0x7ff1954cdeb0>
+
+    def run_legacy_backfill(
+        conn: Any,
+        *,
+        cut_days: list[int] | None = None,
+        as_of_ts: datetime | None = None,
+        skip_bad_rows: bool = False,
+    ) -> dict[str, Any]:
+        """Run the legacy monolithic backfill directly against PostgreSQL."""
+        now_ts = as_of_ts or get_clock().now()
+        cuts = cut_days or [15, 30, 45, 60]
+        cur = conn.cursor()
+    
+        cur.execute(
+            "SELECT raw_id, txn_id, card_hash, card_bin, device_id, ip_address, "
+            "merchant_id, currency, amount_minor, event_ts_raw FROM raw_cnp_events ORDER BY raw_id"
+        )
+        raw_rows = cur.fetchall()
+        inserted = 0
+    
+        for row in raw_rows:
+            (
+                raw_id, txn_id, card_hash, card_bin, device_id,
+                ip_address, merchant_id, currency, amount_minor, event_ts_raw,
+            ) = row
+            try:
+>               bin_int = int(str(card_bin))
+E               ValueError: invalid literal for int() with base 10: 'BADBIN'
+
+environment/app/legacy_backfill.py:55: ValueError
+=========================== short test summary info ============================
+FAILED ../tests/test_outputs.py::test_m2_validate_raw_event_priority_and_boundaries
+FAILED ../tests/test_outputs.py::test_m2_ingest_dlq_conservation_and_idempotency
+FAILED ../tests/test_outputs.py::test_m3_pit_features_zero_future_leakage_across_all_4410_txns
+FAILED ../tests/test_outputs.py::test_m3_pit_features_idempotent_replay - Not...
+FAILED ../tests/test_outputs.py::test_m4_versioned_dispute_labels_and_snapshot_immutability
+FAILED ../tests/test_outputs.py::test_m4_api_3x_sequential_and_16way_concurrent_idempotency
+FAILED ../tests/test_outputs.py::test_m4_direct_pipeline_orchestration_invariants
+7 failed, 1 passed in 4.16s

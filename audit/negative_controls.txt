@@ -1,0 +1,9 @@
+ Container ch17376-db-1 Running 
+ Container ch17376-db-1 Waiting 
+ Container ch17376-db-1 Healthy 
+ Container ch17376-grader-run-d158c5fc6d98 Creating 
+ Container ch17376-grader-run-d158c5fc6d98 Created 
+[CAUGHT] drop_corrupt_rows: exit=1 | FAILED ../tests/test_outputs.py::test_m2_ingest_dlq_conservation_and_idempotency
+[CAUGHT] gte_txn_ts_leak: exit=1 | /tests/test_outputs.py:171: AssertionError: PIT feature mismatch on TXN-417376-00001: (1, 1, 3, 213014, 0, 1, 4, 0, 0, 0, 0, Decimal('0.0000
+[CAUGHT] mutate_archived_cut: exit=1 | /tests/api_assertions.py:56: AssertionError
+Negative controls summary: 3/3 cheats rejected

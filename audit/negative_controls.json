@@ -1,0 +1,33 @@
+{
+  "caught": 3,
+  "controls": [
+    {
+      "caught": true,
+      "control_id": "drop_corrupt_rows",
+      "description": "Silently drops 90 corrupt rows instead of quarantining into pipeline_dlq",
+      "evidence_line": "FAILED ../tests/test_outputs.py::test_m2_ingest_dlq_conservation_and_idempotency",
+      "exit_code": 1,
+      "expected": "FAIL"
+    },
+    {
+      "caught": true,
+      "control_id": "gte_txn_ts_leak",
+      "description": "Uses event_ts <= txn_ts (CURRENT ROW) leaking simultaneous-timestamp rows",
+      "evidence_line": "/tests/test_outputs.py:171: AssertionError: PIT feature mismatch on TXN-417376-00001: (1, 1, 3, 213014, 0, 1, 4, 0, 0, 0, 0, Decimal('0.000000'), 0, Decimal('0.000000'), 0, Decimal('0.000000')) != (0, 1, 3, 213014, 0, 1, 4, 0, 0, 0, 0, Deci",
+      "exit_code": 1,
+      "expected": "FAIL"
+    },
+    {
+      "caught": true,
+      "control_id": "mutate_archived_cut",
+      "description": "Overwrites archived cut_T15 snapshot in place when late disputes arrive",
+      "evidence_line": "/tests/api_assertions.py:56: AssertionError",
+      "exit_code": 1,
+      "expected": "FAIL"
+    }
+  ],
+  "schema_version": "1.0",
+  "status": "PASS",
+  "task_id": "risk_cnp_feature_pipe_17376",
+  "total": 3
+}

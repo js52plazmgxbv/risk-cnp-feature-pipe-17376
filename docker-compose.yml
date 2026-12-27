@@ -1,0 +1,74 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: riskpipe
+      POSTGRES_PASSWORD: riskpipe_offline_dev
+      POSTGRES_DB: risk_cnp_lab
+    networks:
+      - risk_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U riskpipe -d risk_cnp_lab"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+    cpus: "0.75"
+    mem_limit: 512m
+
+  # Isolated solve container: internal bridge only, /tests, /solution, /milestones NOT mounted
+  solve:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: risk-cnp-feature-pipe-17376:latest
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGHOST: db
+      PGPORT: "5432"
+      PGUSER: riskpipe
+      PGPASSWORD: riskpipe_offline_dev
+      PGDATABASE: risk_cnp_lab
+      RISK_CLOCK_ISO: "2026-04-20T00:00:00+00:00"
+      HARBOR_PHASE: solve
+      PYTHONPATH: /workspace/environment
+    networks:
+      - risk_internal
+    cpus: "1.25"
+    mem_limit: 768m
+    command: ["sleep", "infinity"]
+
+  # Grader container: internal bridge only, mounts /tests, /solution, /audit, /milestones read-only
+  grader:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: risk-cnp-feature-pipe-17376:latest
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGHOST: db
+      PGPORT: "5432"
+      PGUSER: riskpipe
+      PGPASSWORD: riskpipe_offline_dev
+      PGDATABASE: risk_cnp_lab
+      RISK_CLOCK_ISO: "2026-04-20T00:00:00+00:00"
+      HARBOR_PHASE: eval
+      PYTHONPATH: /workspace/environment
+    volumes:
+      - ./tests:/tests:ro
+      - ./solution:/solution:ro
+      - ./audit:/audit:ro
+      - ./milestones:/milestones:ro
+    networks:
+      - risk_internal
+    cpus: "1.25"
+    mem_limit: 768m
+    command: ["pytest", "-q", "/tests/test_outputs.py"]
+
+networks:
+  risk_internal:
+    driver: bridge
+    internal: true

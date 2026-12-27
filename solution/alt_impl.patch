@@ -1,0 +1,652 @@
+--- a/environment/app/pipeline.py
++++ b/environment/app/pipeline.py
+@@ -1,14 +1,17 @@
+ # SPDX-License-Identifier: MIT
+-"""Pipeline orchestrator (M1 baseline delegates to legacy_backfill; refactor to stages/)."""
++"""Staged CNP pipeline orchestrator (ingest -> pit_features -> dispute_labels)."""
+ 
+ from __future__ import annotations
+ 
++import hashlib
+ from datetime import datetime
+ from typing import Any
+ 
+ from app.clock import get_clock
+-from app.legacy_backfill import run_legacy_backfill
+-from app.stages.dispute_labels import DEFAULT_CUT_DAYS
++from app.db import acquire_pipeline_lock
++from app.stages.dispute_labels import DEFAULT_CUT_DAYS, run_dispute_labels_stage
++from app.stages.ingest import run_ingest_stage
++from app.stages.pit_features import run_pit_features_stage
+ 
+ 
+ def run_pipeline(
+@@ -18,12 +21,60 @@
+     as_of_ts: datetime | None = None,
+     idempotency_key: str | None = None,
+ ) -> dict[str, Any]:
+-    """Execute the CNP pipeline. Baseline runs the leaky legacy monolith."""
+-    _ = idempotency_key
++    """Execute staged ingest -> pit_features -> dispute_labels idempotently."""
+     effective_as_of = as_of_ts or get_clock().now()
+-    effective_cuts = list(cut_days) if cut_days is not None else list(DEFAULT_CUT_DAYS)
+-    return run_legacy_backfill(
++    effective_cuts = (
++        sorted({int(d) for d in cut_days})
++        if cut_days is not None
++        else list(DEFAULT_CUT_DAYS)
++    )
++    acquire_pipeline_lock(conn)
++
++    ingest_res = run_ingest_stage(conn, as_of_ts=effective_as_of)
++    feat_res = run_pit_features_stage(conn, as_of_ts=effective_as_of)
++    snapshots = run_dispute_labels_stage(
+         conn,
+         cut_days=effective_cuts,
+         as_of_ts=effective_as_of,
+     )
++
++    cuts_tag = ",".join(str(c) for c in effective_cuts)
++    run_key = idempotency_key or hashlib.sha256(
++        f"pipe:{effective_as_of.isoformat()}:{cuts_tag}".encode()
++    ).hexdigest()[:24]
++    cur = conn.cursor()
++    cur.execute(
++        """
++        INSERT INTO pipeline_runs (
++            run_id, idempotency_key, status, input_rows, valid_rows,
++            dlq_rows, features_written, snapshots_archived, executed_at
++        ) VALUES (%s,%s,'ok',%s,%s,%s,%s,%s,%s)
++        ON CONFLICT (idempotency_key) DO UPDATE SET
++            status = EXCLUDED.status,
++            input_rows = EXCLUDED.input_rows,
++            valid_rows = EXCLUDED.valid_rows,
++            dlq_rows = EXCLUDED.dlq_rows,
++            features_written = EXCLUDED.features_written,
++            snapshots_archived = EXCLUDED.snapshots_archived,
++            executed_at = EXCLUDED.executed_at
++        """,
++        (
++            f"run_{run_key}",
++            run_key,
++            ingest_res["input_rows"],
++            ingest_res["valid_rows"],
++            ingest_res["dlq_rows"],
++            feat_res["features_written"],
++            len(snapshots),
++            effective_as_of,
++        ),
++    )
++    cur.close()
++    return {
++        "status": "ok",
++        "input_rows": ingest_res["input_rows"],
++        "valid_rows": ingest_res["valid_rows"],
++        "dlq_rows": ingest_res["dlq_rows"],
++        "features_written": feat_res["features_written"],
++        "snapshots": snapshots,
++    }
+--- a/environment/app/stages/dispute_labels.py
++++ b/environment/app/stages/dispute_labels.py
+@@ -1,17 +1,25 @@
+ # SPDX-License-Identifier: MIT
+-"""Stage 3 (M4): Versioned T+15..T+60 dispute label attribution & immutable snapshot cuts."""
++"""Alternative Stage 3 implementation using Python state-machine dispute reconciliation."""
+ 
+ from __future__ import annotations
+ 
+-from datetime import datetime
++import hashlib
++from collections import defaultdict
++from datetime import datetime, timedelta
+ from typing import Any
++
++from app.clock import get_clock
+ 
+ DEFAULT_CUT_DAYS: tuple[int, ...] = (15, 30, 45, 60)
+ 
+ 
+ def compute_snapshot_sha256(rows: list[tuple[str, str, str | None, int]]) -> str:
+     """Compute canonical SHA-256 over sorted (txn_id, label_status, latest_dispute_id, cnt)."""
+-    raise NotImplementedError("M4 stage dispute_labels.compute_snapshot_sha256 not yet implemented")
++    lines = [
++        f"{txn_id}|{status}|{disp_id or ''}|{int(cnt)}\n"
++        for txn_id, status, disp_id, cnt in sorted(rows, key=lambda x: x[0])
++    ]
++    return hashlib.sha256("".join(lines).encode("utf-8")).hexdigest()
+ 
+ 
+ def run_dispute_labels_stage(
+@@ -20,7 +28,123 @@
+     cut_days: list[int] | tuple[int, ...] = DEFAULT_CUT_DAYS,
+     as_of_ts: datetime | None = None,
+ ) -> list[dict[str, Any]]:
+-    """Materialize versioned dispute label snapshots while keeping archived cuts immutable."""
+-    raise NotImplementedError(
+-        "M4 stage dispute_labels.run_dispute_labels_stage not yet implemented"
++    """Reconcile versioned T+15..T+60 labels in Python while keeping archived cuts immutable."""
++    effective_ts = as_of_ts or get_clock().now()
++    ordered_cuts = sorted({int(d) for d in cut_days})
++    for day in ordered_cuts:
++        if day < 15 or day > 60:
++            raise ValueError(f"cut_day out of range [15, 60]: {day}")
++
++    cur = conn.cursor()
++    cur.execute("SELECT txn_id, event_ts FROM clean_transactions ORDER BY txn_id ASC")
++    clean_txns = cur.fetchall()
++
++    cur.execute(
++        "SELECT txn_id, dispute_event_id, dispute_type, reported_ts "
++        "FROM raw_dispute_events WHERE reported_ts <= %s "
++        "ORDER BY reported_ts ASC, dispute_event_id ASC",
++        (effective_ts,),
+     )
++    disputes_by_txn: dict[str, list[tuple[str, str, datetime]]] = defaultdict(list)
++    for txn_id, disp_id, disp_type, rep_ts in cur.fetchall():
++        disputes_by_txn[txn_id].append((disp_id, disp_type, rep_ts))
++
++    results: list[dict[str, Any]] = []
++    for cut_day in ordered_cuts:
++        cur.execute(
++            "SELECT snapshot_id, label_version, cut_day, as_of_ts, row_count, "
++            "fraud_count, reversed_count, legit_count, snapshot_sha256, is_archived "
++            "FROM label_snapshots WHERE cut_day = %s AND is_archived = TRUE",
++            (cut_day,),
++        )
++        archived = cur.fetchone()
++        if archived is not None:
++            results.append({
++                "snapshot_id": archived[0],
++                "label_version": int(archived[1]),
++                "cut_day": int(archived[2]),
++                "as_of_ts": archived[3].isoformat(),
++                "row_count": int(archived[4]),
++                "fraud_count": int(archived[5]),
++                "reversed_count": int(archived[6]),
++                "legit_count": int(archived[7]),
++                "snapshot_sha256": archived[8],
++                "is_archived": bool(archived[9]),
++            })
++            continue
++
++        horizon = timedelta(days=cut_day)
++        rows_out: list[tuple[str, str, str | None, datetime | None, int]] = []
++        fraud_n = rev_n = legit_n = 0
++        for txn_id, evt_ts in clean_txns:
++            deadline = min(evt_ts + horizon, effective_ts)
++            matched = [e for e in disputes_by_txn.get(txn_id, []) if e[2] <= deadline]
++            if not matched:
++                status, last_id, last_ts = "LEGIT", None, None
++                legit_n += 1
++            else:
++                last_id, last_type, last_ts = matched[-1]
++                if last_type == "CHARGEBACK":
++                    status = "FRAUD"
++                    fraud_n += 1
++                else:
++                    status = "REVERSED_LEGIT"
++                    rev_n += 1
++            rows_out.append((txn_id, status, last_id, last_ts, len(matched)))
++
++        snap_sha = compute_snapshot_sha256(
++            [(r[0], r[1], r[2], r[4]) for r in rows_out]
++        )
++        cur.execute("SELECT COALESCE(MAX(label_version), 0) + 1 FROM label_snapshots")
++        ver = int(cur.fetchone()[0])
++        snap_id = f"cut_T{cut_day}"
++        cur.execute(
++            "INSERT INTO label_snapshots (snapshot_id, label_version, cut_day, as_of_ts, "
++            "row_count, fraud_count, reversed_count, legit_count, snapshot_sha256, "
++            "is_archived, created_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,TRUE,%s) "
++            "ON CONFLICT (cut_day) DO NOTHING",
++            (
++                snap_id, ver, cut_day, effective_ts,
++                len(rows_out), fraud_n, rev_n, legit_n, snap_sha, effective_ts,
++            ),
++        )
++        if rows_out:
++            cur.execute(
++                """
++                INSERT INTO txn_fraud_labels (
++                    txn_id, label_version, cut_day, label_status,
++                    latest_dispute_event_id, latest_dispute_ts, dispute_event_count, labeled_at
++                )
++                SELECT * FROM UNNEST(
++                    %s::text[], %s::int[], %s::int[], %s::text[],
++                    %s::text[], %s::timestamptz[], %s::int[], %s::timestamptz[]
++                )
++                ON CONFLICT (txn_id, label_version) DO NOTHING
++                """,
++                (
++                    [r[0] for r in rows_out],
++                    [ver] * len(rows_out),
++                    [cut_day] * len(rows_out),
++                    [r[1] for r in rows_out],
++                    [r[2] for r in rows_out],
++                    [r[3] for r in rows_out],
++                    [r[4] for r in rows_out],
++                    [effective_ts] * len(rows_out),
++                ),
++            )
++        results.append({
++            "snapshot_id": snap_id,
++            "label_version": ver,
++            "cut_day": cut_day,
++            "as_of_ts": effective_ts.isoformat(),
++            "row_count": len(rows_out),
++            "fraud_count": fraud_n,
++            "reversed_count": rev_n,
++            "legit_count": legit_n,
++            "snapshot_sha256": snap_sha,
++            "is_archived": True,
++        })
++
++    cur.close()
++    results.sort(key=lambda x: x["label_version"])
++    return results
+--- a/environment/app/stages/ingest.py
++++ b/environment/app/stages/ingest.py
+@@ -1,12 +1,16 @@
+ # SPDX-License-Identifier: MIT
+-"""Stage 1 (M2): Raw CNP ingestion, validation, and DLQ quarantine."""
++"""Alternative Stage 1 implementation using UNNEST array upserts and generator validation."""
+ 
+ from __future__ import annotations
+ 
++import json
+ from datetime import datetime
+ from typing import Any
+ 
++from app.clock import get_clock, parse_utc_iso
++
+ VALID_CURRENCIES: frozenset[str] = frozenset({"USD", "EUR", "GBP", "CAD"})
++VALID_BIN_FIRST_DIGITS: frozenset[str] = frozenset({"3", "4", "5", "6"})
+ 
+ 
+ def validate_raw_event(
+@@ -14,12 +18,55 @@
+     *,
+     as_of_ts: datetime,
+ ) -> tuple[dict[str, Any] | None, tuple[str, str] | None]:
+-    """Validate a raw CNP event dict against schema and virtual clock rules.
++    """Validate raw CNP row using explicit character-level checks in priority order."""
++    for key in ("txn_id", "card_hash", "device_id", "ip_address", "merchant_id"):
++        val = row.get(key)
++        if not isinstance(val, str) or len(val.strip()) == 0:
++            return None, ("MISSING_ENTITY", f"field {key} is empty or missing")
+ 
+-    Returns (clean_record, None) when valid, or (None, (error_code, error_detail))
+-    when corrupt and eligible for quarantine in pipeline_dlq.
+-    """
+-    raise NotImplementedError("M2 stage ingest.validate_raw_event not yet implemented")
++    raw_ts = row.get("event_ts_raw")
++    if not isinstance(raw_ts, str) or not raw_ts.strip():
++        return None, ("INVALID_TIMESTAMP", "event_ts_raw missing")
++    try:
++        parsed_ts = parse_utc_iso(raw_ts)
++    except ValueError as exc:
++        return None, ("INVALID_TIMESTAMP", str(exc))
++    if parsed_ts > as_of_ts:
++        return None, ("INVALID_TIMESTAMP", "event timestamp exceeds logical clock")
++
++    card_bin = row.get("card_bin")
++    if (
++        not isinstance(card_bin, str)
++        or len(card_bin) != 6
++        or not card_bin.isascii()
++        or not card_bin.isdigit()
++        or card_bin[0] not in VALID_BIN_FIRST_DIGITS
++    ):
++        return None, ("INVALID_BIN", f"rejected BIN {card_bin!r}")
++
++    ccy = row.get("currency")
++    if not isinstance(ccy, str) or ccy not in VALID_CURRENCIES:
++        return None, ("INVALID_CURRENCY", f"rejected currency {ccy!r}")
++
++    amt = row.get("amount_minor")
++    if isinstance(amt, bool) or not isinstance(amt, int) or amt <= 0:
++        return None, ("INVALID_AMOUNT", f"non-positive amount {amt!r}")
++
++    return (
++        {
++            "txn_id": row["txn_id"].strip(),
++            "raw_id": int(row["raw_id"]),
++            "card_hash": row["card_hash"].strip(),
++            "card_bin": card_bin,
++            "device_id": row["device_id"].strip(),
++            "ip_address": row["ip_address"].strip(),
++            "merchant_id": row["merchant_id"].strip(),
++            "currency": ccy,
++            "amount_minor": amt,
++            "event_ts": parsed_ts,
++        },
++        None,
++    )
+ 
+ 
+ def run_ingest_stage(
+@@ -27,8 +74,106 @@
+     *,
+     as_of_ts: datetime | None = None,
+ ) -> dict[str, int]:
+-    """Validate all raw_cnp_events and idempotently upsert clean_transactions & pipeline_dlq.
++    """Stream raw_cnp_events and bulk-upsert clean_transactions & pipeline_dlq via UNNEST."""
++    effective_ts = as_of_ts or get_clock().now()
++    cur = conn.cursor()
++    cur.execute(
++        "SELECT raw_id, txn_id, card_hash, card_bin, device_id, ip_address, "
++        "merchant_id, currency, amount_minor, event_ts_raw, payload_json "
++        "FROM raw_cnp_events ORDER BY raw_id ASC"
++    )
++    raw_rows = cur.fetchall()
++    clean_list: list[dict[str, Any]] = []
++    dlq_list: list[dict[str, Any]] = []
+ 
+-    Must enforce exact row conservation: input_rows == valid_rows + dlq_rows.
+-    """
+-    raise NotImplementedError("M2 stage ingest.run_ingest_stage not yet implemented")
++    for rec in raw_rows:
++        item = {
++            "raw_id": rec[0], "txn_id": rec[1], "card_hash": rec[2],
++            "card_bin": rec[3], "device_id": rec[4], "ip_address": rec[5],
++            "merchant_id": rec[6], "currency": rec[7], "amount_minor": rec[8],
++            "event_ts_raw": rec[9],
++        }
++        cleaned, err = validate_raw_event(item, as_of_ts=effective_ts)
++        if cleaned is not None:
++            clean_list.append(cleaned)
++        else:
++            assert err is not None
++            payload = rec[10] if isinstance(rec[10], dict) else item
++            dlq_list.append({
++                "raw_id": int(rec[0]),
++                "txn_id": str(rec[1] or ""),
++                "error_code": err[0],
++                "error_detail": err[1],
++                "raw_payload": json.dumps(payload, sort_keys=True),
++            })
++
++    if clean_list:
++        cur.execute(
++            """
++            INSERT INTO clean_transactions (
++                txn_id, raw_id, card_hash, card_bin, device_id, ip_address,
++                merchant_id, currency, amount_minor, event_ts, ingested_at
++            )
++            SELECT * FROM UNNEST(
++                %s::text[], %s::int[], %s::text[], %s::varchar(6)[], %s::text[],
++                %s::text[], %s::text[], %s::varchar(3)[], %s::bigint[],
++                %s::timestamptz[], %s::timestamptz[]
++            )
++            ON CONFLICT (txn_id) DO UPDATE SET
++                card_hash = EXCLUDED.card_hash,
++                card_bin = EXCLUDED.card_bin,
++                device_id = EXCLUDED.device_id,
++                ip_address = EXCLUDED.ip_address,
++                merchant_id = EXCLUDED.merchant_id,
++                currency = EXCLUDED.currency,
++                amount_minor = EXCLUDED.amount_minor,
++                event_ts = EXCLUDED.event_ts,
++                ingested_at = EXCLUDED.ingested_at
++            """,
++            (
++                [r["txn_id"] for r in clean_list],
++                [r["raw_id"] for r in clean_list],
++                [r["card_hash"] for r in clean_list],
++                [r["card_bin"] for r in clean_list],
++                [r["device_id"] for r in clean_list],
++                [r["ip_address"] for r in clean_list],
++                [r["merchant_id"] for r in clean_list],
++                [r["currency"] for r in clean_list],
++                [r["amount_minor"] for r in clean_list],
++                [r["event_ts"] for r in clean_list],
++                [effective_ts] * len(clean_list),
++            ),
++        )
++
++    if dlq_list:
++        cur.execute(
++            """
++            INSERT INTO pipeline_dlq (
++                raw_id, txn_id, error_code, error_detail, raw_payload, quarantined_at
++            )
++            SELECT * FROM UNNEST(
++                %s::int[], %s::text[], %s::text[], %s::text[], %s::jsonb[], %s::timestamptz[]
++            )
++            ON CONFLICT (raw_id) DO UPDATE SET
++                txn_id = EXCLUDED.txn_id,
++                error_code = EXCLUDED.error_code,
++                error_detail = EXCLUDED.error_detail,
++                raw_payload = EXCLUDED.raw_payload,
++                quarantined_at = EXCLUDED.quarantined_at
++            """,
++            (
++                [r["raw_id"] for r in dlq_list],
++                [r["txn_id"] for r in dlq_list],
++                [r["error_code"] for r in dlq_list],
++                [r["error_detail"] for r in dlq_list],
++                [r["raw_payload"] for r in dlq_list],
++                [effective_ts] * len(dlq_list),
++            ),
++        )
++
++    cur.close()
++    return {
++        "input_rows": len(raw_rows),
++        "valid_rows": len(clean_list),
++        "dlq_rows": len(dlq_list),
++    }
+--- a/environment/app/stages/pit_features.py
++++ b/environment/app/stages/pit_features.py
+@@ -1,10 +1,69 @@
+ # SPDX-License-Identifier: MIT
+-"""Stage 2 (M3): Strict point-in-time (event_ts < txn_ts) CNP feature computation."""
++"""Alternative Stage 2 implementation using Python chronological sliding-window sweep."""
+ 
+ from __future__ import annotations
+ 
+-from datetime import datetime
++from collections import defaultdict, deque
++from datetime import datetime, timedelta
++from decimal import ROUND_HALF_UP, Decimal
+ from typing import Any
++
++from app.clock import get_clock
++
++H1 = timedelta(hours=1)
++H24 = timedelta(hours=24)
++D7 = timedelta(days=7)
++Q6 = Decimal("0.000001")
++
++
++class _EntityWindow:
++    """Maintains exact 1h, 24h, 7d sliding deques and cumulative count for one entity."""
++
++    def __init__(self) -> None:
++        self.q1h: deque[tuple[datetime, int]] = deque()
++        self.q24h: deque[tuple[datetime, int]] = deque()
++        self.q7d: deque[tuple[datetime, int]] = deque()
++        self.amt_24h: int = 0
++        self.total_prior: int = 0
++
++    def evict(self, now_ts: datetime) -> None:
++        cut_1h = now_ts - H1
++        cut_24h = now_ts - H24
++        cut_7d = now_ts - D7
++        while self.q1h and self.q1h[0][0] < cut_1h:
++            self.q1h.popleft()
++        while self.q24h and self.q24h[0][0] < cut_24h:
++            _, amt = self.q24h.popleft()
++            self.amt_24h -= amt
++        while self.q7d and self.q7d[0][0] < cut_7d:
++            self.q7d.popleft()
++
++    def push(self, ts: datetime, amount_minor: int) -> None:
++        item = (ts, amount_minor)
++        self.q1h.append(item)
++        self.q24h.append(item)
++        self.q7d.append(item)
++        self.amt_24h += amount_minor
++        self.total_prior += 1
++
++
++def _ratio(cnt: int, denom: int) -> Decimal:
++    if denom == 0:
++        return Decimal("0.000000")
++    return (Decimal(cnt) / Decimal(denom)).quantize(Q6, rounding=ROUND_HALF_UP)
++
++
++def _count_active_7d(
++    txn_ids: set[str],
++    latest_state: dict[str, tuple[str, datetime]],
++    cutoff: datetime,
++) -> int:
++    total = 0
++    for tid in txn_ids:
++        state = latest_state.get(tid)
++        if state is not None and state[0] == "CHARGEBACK" and state[1] >= cutoff:
++            total += 1
++    return total
+ 
+ 
+ def run_pit_features_stage(
+@@ -12,8 +71,134 @@
+     *,
+     as_of_ts: datetime | None = None,
+ ) -> dict[str, int]:
+-    """Compute 1h/24h/7d card/device/IP velocity and prior-dispute ratios strictly for < txn_ts.
+-
+-    Must upsert idempotently into txn_pit_features via ON CONFLICT (txn_id) DO UPDATE.
+-    """
+-    raise NotImplementedError("M3 stage pit_features.run_pit_features_stage not yet implemented")
++    """Compute strict event_ts < txn_ts features via chronological Python streaming sweep."""
++    effective_ts = as_of_ts or get_clock().now()
++    cur = conn.cursor()
++    cur.execute(
++        "SELECT txn_id, card_hash, device_id, ip_address, amount_minor, event_ts "
++        "FROM clean_transactions ORDER BY event_ts ASC, txn_id ASC"
++    )
++    txns = cur.fetchall()
++    cur.execute(
++        """
++        SELECT d.reported_ts, d.dispute_event_id, d.txn_id, d.dispute_type,
++               ct.card_hash, ct.device_id, ct.ip_address
++        FROM raw_dispute_events d
++        JOIN clean_transactions ct ON ct.txn_id = d.txn_id
++        ORDER BY d.reported_ts ASC, d.dispute_event_id ASC
++        """
++    )
++    disputes = cur.fetchall()
++
++    card_win: dict[str, _EntityWindow] = defaultdict(_EntityWindow)
++    dev_win: dict[str, _EntityWindow] = defaultdict(_EntityWindow)
++    ip_win: dict[str, _EntityWindow] = defaultdict(_EntityWindow)
++
++    latest_disp: dict[str, tuple[str, datetime]] = {}
++    card_disp_txns: dict[str, set[str]] = defaultdict(set)
++    dev_disp_txns: dict[str, set[str]] = defaultdict(set)
++    ip_disp_txns: dict[str, set[str]] = defaultdict(set)
++
++    disp_idx = 0
++    n_disp = len(disputes)
++    out_rows: list[tuple[Any, ...]] = []
++
++    i = 0
++    n_txns = len(txns)
++    while i < n_txns:
++        cur_ts = txns[i][5]
++        # Group all simultaneous transactions sharing exact cur_ts so none leak into siblings
++        j = i
++        while j < n_txns and txns[j][5] == cur_ts:
++            j += 1
++        batch = txns[i:j]
++
++        # Advance strictly earlier disputes (reported_ts < cur_ts)
++        while disp_idx < n_disp and disputes[disp_idx][0] < cur_ts:
++            rep_ts, _, d_txn, d_type, d_card, d_dev, d_ip = disputes[disp_idx]
++            latest_disp[d_txn] = (d_type, rep_ts)
++            card_disp_txns[d_card].add(d_txn)
++            dev_disp_txns[d_dev].add(d_txn)
++            ip_disp_txns[d_ip].add(d_txn)
++            disp_idx += 1
++
++        cut_7d = cur_ts - D7
++        for txn_id, card, dev, ip_addr, _amt, evt_ts in batch:
++            cw = card_win[card]
++            dw = dev_win[dev]
++            iw = ip_win[ip_addr]
++            cw.evict(evt_ts)
++            dw.evict(evt_ts)
++            iw.evict(evt_ts)
++
++            c_dcnt = _count_active_7d(card_disp_txns[card], latest_disp, cut_7d)
++            d_dcnt = _count_active_7d(dev_disp_txns[dev], latest_disp, cut_7d)
++            i_dcnt = _count_active_7d(ip_disp_txns[ip_addr], latest_disp, cut_7d)
++
++            out_rows.append((
++                txn_id, evt_ts,
++                len(cw.q1h), len(cw.q24h), len(cw.q7d), cw.amt_24h,
++                len(dw.q1h), len(dw.q24h), len(dw.q7d),
++                len(iw.q1h), len(iw.q24h), len(iw.q7d),
++                c_dcnt, _ratio(c_dcnt, cw.total_prior),
++                d_dcnt, _ratio(d_dcnt, dw.total_prior),
++                i_dcnt, _ratio(i_dcnt, iw.total_prior),
++                effective_ts,
++            ))
++
++        # Push simultaneous timestamp batch ONLY after all rows at cur_ts are scored
++        for _txn_id, card, dev, ip_addr, amt, evt_ts in batch:
++            card_win[card].push(evt_ts, int(amt))
++            dev_win[dev].push(evt_ts, int(amt))
++            ip_win[ip_addr].push(evt_ts, int(amt))
++
++        i = j
++
++    out_rows.sort(key=lambda r: r[0])
++    if out_rows:
++        cur.execute(
++            """
++            INSERT INTO txn_pit_features (
++                txn_id, event_ts,
++                card_txn_cnt_1h, card_txn_cnt_24h, card_txn_cnt_7d, card_amt_sum_24h,
++                device_txn_cnt_1h, device_txn_cnt_24h, device_txn_cnt_7d,
++                ip_txn_cnt_1h, ip_txn_cnt_24h, ip_txn_cnt_7d,
++                card_dispute_cnt_7d, card_dispute_ratio_7d,
++                device_dispute_cnt_7d, device_dispute_ratio_7d,
++                ip_dispute_cnt_7d, ip_dispute_ratio_7d,
++                computed_at
++            )
++            SELECT * FROM UNNEST(
++                %s::text[], %s::timestamptz[],
++                %s::int[], %s::int[], %s::int[], %s::bigint[],
++                %s::int[], %s::int[], %s::int[],
++                %s::int[], %s::int[], %s::int[],
++                %s::int[], %s::numeric[],
++                %s::int[], %s::numeric[],
++                %s::int[], %s::numeric[],
++                %s::timestamptz[]
++            )
++            ON CONFLICT (txn_id) DO UPDATE SET
++                event_ts = EXCLUDED.event_ts,
++                card_txn_cnt_1h = EXCLUDED.card_txn_cnt_1h,
++                card_txn_cnt_24h = EXCLUDED.card_txn_cnt_24h,
++                card_txn_cnt_7d = EXCLUDED.card_txn_cnt_7d,
++                card_amt_sum_24h = EXCLUDED.card_amt_sum_24h,
++                device_txn_cnt_1h = EXCLUDED.device_txn_cnt_1h,
++                device_txn_cnt_24h = EXCLUDED.device_txn_cnt_24h,
++                device_txn_cnt_7d = EXCLUDED.device_txn_cnt_7d,
++                ip_txn_cnt_1h = EXCLUDED.ip_txn_cnt_1h,
++                ip_txn_cnt_24h = EXCLUDED.ip_txn_cnt_24h,
++                ip_txn_cnt_7d = EXCLUDED.ip_txn_cnt_7d,
++                card_dispute_cnt_7d = EXCLUDED.card_dispute_cnt_7d,
++                card_dispute_ratio_7d = EXCLUDED.card_dispute_ratio_7d,
++                device_dispute_cnt_7d = EXCLUDED.device_dispute_cnt_7d,
++                device_dispute_ratio_7d = EXCLUDED.device_dispute_ratio_7d,
++                ip_dispute_cnt_7d = EXCLUDED.ip_dispute_cnt_7d,
++                ip_dispute_ratio_7d = EXCLUDED.ip_dispute_ratio_7d,
++                computed_at = EXCLUDED.computed_at
++            """,
++            tuple([r[idx] for r in out_rows] for idx in range(19)),
++        )
++    cur.close()
++    return {"features_written": len(out_rows)}

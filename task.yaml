@@ -1,0 +1,36 @@
+id: risk_cnp_feature_pipe_17376
+name: CNP Fraud Feature Point-in-Time Pipeline & Versioned T+60 Dispute Attribution Refactor
+category: data-pipeline-refactoring
+track: B4-risk-antifraud-pipeline-refactor
+difficulty: hard
+language: python
+runtime:
+  python: "3.12"
+  database: "postgres:16-alpine"
+  cpus: 2
+  memory_mb: 1280
+  memory_budget_mb: 1536
+  offline: true
+  network_policy: internal_bridge_only
+seed: 417376
+dataset:
+  raw_transactions: 4500
+  valid_transactions: 4410
+  corrupt_rows: 90
+  late_dispute_events: 320
+  dispute_maturity_days: [15, 30, 45, 60]
+milestones:
+  dag: milestones/DAG.json
+  trace: milestones/trace.jsonl
+  checkpoints_dir: milestones/checkpoints
+evaluation:
+  instruction: instruction.md
+  solution: solution/solve.sh
+  patch: solution/reference.patch
+  alt_patch: solution/alt_impl.patch
+  tests:
+    - tests/test_outputs.py
+    - tests/test_anti_cheat.py
+  verify_all: audit/verify_all.sh
+license: MIT
+author: AlderForge <alderforge@users.noreply.local>

@@ -1,0 +1,29 @@
+ Container ch17376-db-1 Running 
+ Container ch17376-db-1 Waiting 
+ Container ch17376-db-1 Healthy 
+ Container ch17376-grader-run-02276bcf5b87 Creating 
+ Container ch17376-grader-run-02276bcf5b87 Created 
+patching file environment/app/pipeline.py
+patching file environment/app/stages/dispute_labels.py
+patching file environment/app/stages/ingest.py
+patching file environment/app/stages/pit_features.py
+Applied alt_impl.patch cleanly to /tmp/alt_eval
+Solution syntax check: OK
+All checks passed!
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-8.3.4, pluggy-1.7.0 -- /usr/local/bin/python3.12
+cachedir: /tmp/pytest_cache
+rootdir: /tests
+plugins: anyio-4.16.0
+collecting ... collected 8 items
+
+../tests/test_outputs.py::test_m1_seed_417376_determinism_and_shape PASSED [ 12%]
+../tests/test_outputs.py::test_m2_validate_raw_event_priority_and_boundaries PASSED [ 25%]
+../tests/test_outputs.py::test_m2_ingest_dlq_conservation_and_idempotency PASSED [ 37%]
+../tests/test_outputs.py::test_m3_pit_features_zero_future_leakage_across_all_4410_txns PASSED [ 50%]
+../tests/test_outputs.py::test_m3_pit_features_idempotent_replay PASSED  [ 62%]
+../tests/test_outputs.py::test_m4_versioned_dispute_labels_and_snapshot_immutability PASSED [ 75%]
+../tests/test_outputs.py::test_m4_api_3x_sequential_and_16way_concurrent_idempotency PASSED [ 87%]
+../tests/test_outputs.py::test_m4_direct_pipeline_orchestration_invariants PASSED [100%]
+
+============================== 8 passed in 43.00s ==============================

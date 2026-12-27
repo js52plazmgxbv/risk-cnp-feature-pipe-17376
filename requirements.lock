@@ -1,0 +1,23 @@
+# Fully pinned transitive lockfile for offline wheelhouse (100% permissive SPDX)
+annotated-types==0.8.0  # SPDX: MIT
+anyio==4.16.0  # SPDX: MIT
+asn1crypto==1.5.1  # SPDX: MIT
+click==8.5.1  # SPDX: BSD-3-Clause
+fastapi==0.115.6  # SPDX: MIT
+h11==0.16.0  # SPDX: MIT
+idna==3.22  # SPDX: BSD-3-Clause
+iniconfig==2.3.1  # SPDX: MIT
+packaging==26.4  # SPDX: Apache-2.0 OR BSD-2-Clause
+pg8000==1.31.2  # SPDX: BSD-3-Clause
+pluggy==1.7.0  # SPDX: MIT
+pydantic==2.10.3  # SPDX: MIT
+pydantic_core==2.27.1  # SPDX: MIT
+pytest==8.3.4  # SPDX: MIT
+python-dateutil==4.0.0  # SPDX: BSD-3-Clause
+PyYAML==6.0.2  # SPDX: MIT
+ruff==0.8.4  # SPDX: MIT
+scramp==1.5.0  # SPDX: MIT-0
+starlette==0.41.3  # SPDX: BSD-3-Clause
+typing_extensions==4.16.0  # SPDX: PSF-2.0
+tzdata==2026.6  # SPDX: Apache-2.0
+uvicorn==0.32.1  # SPDX: BSD-3-Clause

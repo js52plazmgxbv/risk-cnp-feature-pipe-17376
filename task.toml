@@ -1,0 +1,24 @@
+version = "1.0"
+
+[metadata]
+task_id = "risk_cnp_feature_pipe_17376"
+title = "Refactor Leaky CNP Fraud-Feature Batch into Staged Point-in-Time Pipeline, Versioned T+60 Dispute Attribution, and DLQ Conservation"
+author = "AlderForge <alderforge@users.noreply.local>"
+category = "data-pipeline-refactoring"
+task_type = "ultra-long-horizon-refactoring"
+difficulty = "hard"
+license = "MIT"
+tags = ["python", "fastapi", "postgresql", "fraud-features", "point-in-time", "dlq", "idempotency", "dispute-attribution"]
+
+[verifier]
+timeout_sec = 300.0
+
+[agent]
+timeout_sec = 900.0
+
+[environment]
+build_timeout_sec = 180.0
+cpus = 2
+memory_mb = 1536
+storage_mb = 2048
+network = "none"

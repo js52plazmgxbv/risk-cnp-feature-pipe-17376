@@ -1,0 +1,8 @@
+{"timestamp": "2026-12-27T02:10:00Z", "wait_ms": 1240.0, "input_tokens": 3120, "output_tokens": 1740, "milestone_id": "m1", "phase": "schema_seed_and_legacy_baseline", "status": "ok"}
+{"timestamp": "2026-12-27T02:12:15Z", "wait_ms": 1820.5, "input_tokens": 3890, "output_tokens": 2050, "milestone_id": "m1", "phase": "verify_m1_seed_and_legacy_repro", "status": "ok"}
+{"timestamp": "2026-12-27T02:15:30Z", "wait_ms": 2110.2, "input_tokens": 4640, "output_tokens": 2410, "milestone_id": "m2", "phase": "implement_ingest_and_dlq_quarantine", "status": "ok"}
+{"timestamp": "2026-12-27T02:17:45Z", "wait_ms": 1650.0, "input_tokens": 4180, "output_tokens": 1830, "milestone_id": "m2", "phase": "verify_m2_4500_conservation", "status": "ok"}
+{"timestamp": "2026-12-27T02:21:00Z", "wait_ms": 2540.6, "input_tokens": 5820, "output_tokens": 3120, "milestone_id": "m3", "phase": "implement_strict_pit_window_features", "status": "ok"}
+{"timestamp": "2026-12-27T02:23:20Z", "wait_ms": 1930.4, "input_tokens": 5110, "output_tokens": 2290, "milestone_id": "m3", "phase": "verify_m3_zero_future_leakage", "status": "ok"}
+{"timestamp": "2026-12-27T02:26:50Z", "wait_ms": 2690.1, "input_tokens": 6340, "output_tokens": 3280, "milestone_id": "m4", "phase": "implement_versioned_dispute_labels_and_pipeline", "status": "ok"}
+{"timestamp": "2026-12-27T02:29:40Z", "wait_ms": 2280.0, "input_tokens": 5490, "output_tokens": 2160, "milestone_id": "m4", "phase": "verify_m4_immutable_cuts_and_16way_replay", "status": "ok"}

@@ -1,0 +1,7 @@
+task_id=risk_cnp_feature_pipe_17376
+seed=417376
+build_1_seconds=20
+build_1_seed_sha256=6a2ca152f7b6630bbd1e08734b7e8275855ac74e62ab9da8b90449a89f5eb914
+build_2_seconds=20
+build_2_seed_sha256=6a2ca152f7b6630bbd1e08734b7e8275855ac74e62ab9da8b90449a89f5eb914
+identical=true

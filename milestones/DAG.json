@@ -1,0 +1,51 @@
+{
+  "schema_version": "1.0",
+  "task_id": "risk_cnp_feature_pipe_17376",
+  "description": "Staged CNP fraud-feature and versioned T+60 dispute attribution refactoring DAG across baseline failure reproduction (m1), DLQ-conserving ingestion (m2), strict point-in-time event_ts < txn_ts features (m3), and versioned immutable dispute label snapshots with 16-way concurrent API replay (m4).",
+  "milestones": [
+    {
+      "id": "m1",
+      "title": "Leaky Backfill Baseline, Schema & Deterministic Seed=417376",
+      "depends_on": [],
+      "checkpoint_dir": "checkpoints/m1",
+      "checkpoint_script": "verify.sh",
+      "invariants": [
+        "Seed=417376 deterministically produces 4,500 raw CNP txns (4,410 valid + 90 corrupt) and 320 T+15..T+60 disputes",
+        "legacy_backfill.py reproduces BIN crashes, future leakage, non-idempotent inserts, and mutable label overwrites"
+      ]
+    },
+    {
+      "id": "m2",
+      "title": "Staged Ingestion Validation, DLQ Quarantine & Row Conservation",
+      "depends_on": ["m1"],
+      "checkpoint_dir": "checkpoints/m2",
+      "checkpoint_script": "verify.sh",
+      "invariants": [
+        "Enforces exact conservation input_rows == valid_rows + dlq_rows (4,500 == 4,410 + 90) with zero raw_id overlap",
+        "Deterministic error codes across all 90 corrupt rows and idempotent ON CONFLICT upserts"
+      ]
+    },
+    {
+      "id": "m3",
+      "title": "Strict Point-in-Time (event_ts < txn_ts) Velocity & Dispute Ratio Features",
+      "depends_on": ["m1", "m2"],
+      "checkpoint_dir": "checkpoints/m3",
+      "checkpoint_script": "verify.sh",
+      "invariants": [
+        "Computes 1h/24h/7d card/device/IP velocity and 7d prior-dispute ratios strictly for < txn_ts with 0 future leaks across 4,410 txns",
+        "Excludes simultaneous-timestamp siblings and reversed disputes, with idempotent ON CONFLICT persistence"
+      ]
+    },
+    {
+      "id": "m4",
+      "title": "Versioned T+15..T+60 Dispute Labels, Immutable Cuts & 16-Way Concurrent Replay",
+      "depends_on": ["m2", "m3"],
+      "checkpoint_dir": "checkpoints/m4",
+      "checkpoint_script": "verify.sh",
+      "invariants": [
+        "Reconciles 320 late chargebacks and reversals into versioned txn_fraud_labels with 0 mutations to archived snapshot SHA-256",
+        "3x sequential and 16-way concurrent POST /api/v1/pipeline/run yield identical derived tables"
+      ]
+    }
+  ]
+}

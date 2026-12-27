@@ -1,0 +1,280 @@
+{
+  "mutants": [
+    {
+      "description": "Drop corrupt rows instead of persisting into pipeline_dlq",
+      "diff": "--- a/app/stages/ingest.py\n+++ b/app/stages/ingest.py\n@@ -197,3 +197,3 @@\n     _upsert_clean_batch(cur, valid_rows, effective_ts)\n-    _upsert_dlq_batch(cur, dlq_rows, effective_ts)\n+    pass\n     cur.close()",
+      "duration_ms": 2549.16,
+      "evidence_line": "FAILED ../tests/test_outputs.py::test_m2_ingest_dlq_conservation_and_idempotency",
+      "exit_code": 1,
+      "file": "app/stages/ingest.py",
+      "module": "ingest",
+      "mutant_id": "M01",
+      "status": "KILLED"
+    },
+    {
+      "description": "Weaken BIN regex to accept malformed BIN lengths/prefixes",
+      "diff": "--- a/app/stages/ingest.py\n+++ b/app/stages/ingest.py\n@@ -13,3 +13,3 @@\n VALID_CURRENCIES: frozenset[str] = frozenset({\"USD\", \"EUR\", \"GBP\", \"CAD\"})\n-BIN_RE = re.compile(r\"^[3456][0-9]{5}$\")\n+BIN_RE = re.compile(r\"^[0-9A-Z]{5,7}$\")\n REQUIRED_ENTITY_FIELDS: tuple[str, ...] = (",
+      "duration_ms": 1282.43,
+      "evidence_line": "/tests/test_outputs.py:78: AssertionError: assert ({'amount_minor': 1500, 'card_bin': '299999', 'card_hash': 'crd_0001', 'currency': 'USD', ...} is None)",
+      "exit_code": 1,
+      "file": "app/stages/ingest.py",
+      "module": "ingest",
+      "mutant_id": "M02",
+      "status": "KILLED"
+    },
+    {
+      "description": "Accept invalid currencies XYZ/BTC as valid ISO-4217 currencies",
+      "diff": "--- a/app/stages/ingest.py\n+++ b/app/stages/ingest.py\n@@ -12,3 +12,3 @@\n \n-VALID_CURRENCIES: frozenset[str] = frozenset({\"USD\", \"EUR\", \"GBP\", \"CAD\"})\n+VALID_CURRENCIES: frozenset[str] = frozenset({\"USD\", \"EUR\", \"GBP\", \"CAD\", \"XYZ\", \"BTC\"})\n BIN_RE = re.compile(r\"^[3456][0-9]{5}$\")",
+      "duration_ms": 2176.64,
+      "evidence_line": "/tests/test_outputs.py:87: AssertionError: assert {'dlq_rows': ...d_rows': 4420} == {'dlq_rows': ...d_rows': 4410}",
+      "exit_code": 1,
+      "file": "app/stages/ingest.py",
+      "module": "ingest",
+      "mutant_id": "M03",
+      "status": "KILLED"
+    },
+    {
+      "description": "Allow zero-amount transactions (<= 0 mutated to < 0)",
+      "diff": "--- a/app/stages/ingest.py\n+++ b/app/stages/ingest.py\n@@ -63,3 +63,3 @@\n     amount_minor = row.get(\"amount_minor\")\n-    if isinstance(amount_minor, bool) or not isinstance(amount_minor, int) or amount_minor <= 0:\n+    if isinstance(amount_minor, bool) or not isinstance(amount_minor, int) or amount_minor < 0:\n         return None, (\"INVALID_AMOUNT\", f\"amount_minor must be positive int: {amount_minor!r}\")",
+      "duration_ms": 1420.75,
+      "evidence_line": "/tests/test_outputs.py:78: AssertionError: assert ({'amount_minor': 0, 'card_bin': '411111', 'card_hash': 'crd_0001', 'currency': 'USD', ...} is None)",
+      "exit_code": 1,
+      "file": "app/stages/ingest.py",
+      "module": "ingest",
+      "mutant_id": "M04",
+      "status": "KILLED"
+    },
+    {
+      "description": "Disable future timestamp ceiling check against VirtualClock",
+      "diff": "--- a/app/stages/ingest.py\n+++ b/app/stages/ingest.py\n@@ -48,3 +48,3 @@\n         return None, (\"INVALID_TIMESTAMP\", str(exc))\n-    if event_ts > as_of_ts:\n+    if False and event_ts > as_of_ts:\n         return None, (",
+      "duration_ms": 2259.42,
+      "evidence_line": "/tests/test_outputs.py:87: AssertionError: assert {'dlq_rows': ...d_rows': 4415} == {'dlq_rows': ...d_rows': 4410}",
+      "exit_code": 1,
+      "file": "app/stages/ingest.py",
+      "module": "ingest",
+      "mutant_id": "M05",
+      "status": "KILLED"
+    },
+    {
+      "description": "Break clean_transactions ON CONFLICT upsert on replay",
+      "diff": "--- a/app/stages/ingest.py\n+++ b/app/stages/ingest.py\n@@ -106,3 +106,4 @@\n         )\n-        ON CONFLICT (txn_id) DO UPDATE SET\n+        -- ON CONFLICT removed\n+        -- \n             card_hash = EXCLUDED.card_hash,",
+      "duration_ms": 2206.94,
+      "evidence_line": "/usr/local/lib/python3.12/site-packages/pg8000/core.py:835: pg8000.exceptions.DatabaseError: {'S': 'ERROR', 'V': 'ERROR', 'C': '42601', 'M': 'syntax error at or near \"card_hash\"', 'P': '691', 'F': 'scan.l', 'L': '1244', 'R': 'scanner_yyerro",
+      "exit_code": 1,
+      "file": "app/stages/ingest.py",
+      "module": "ingest",
+      "mutant_id": "M06",
+      "status": "KILLED"
+    },
+    {
+      "description": "Leak simultaneous card 1h transactions via CURRENT ROW (<=)",
+      "diff": "--- a/app/stages/pit_features.py\n+++ b/app/stages/pit_features.py\n@@ -20,3 +20,3 @@\n             PARTITION BY c.card_hash ORDER BY c.event_ts\n-            RANGE BETWEEN INTERVAL '1 hour' PRECEDING AND INTERVAL '1 microsecond' PRECEDING\n+            RANGE BETWEEN INTERVAL '1 hour' PRECEDING AND CURRENT ROW\n         )::int AS card_txn_cnt_1h,",
+      "duration_ms": 2832.44,
+      "evidence_line": "/tests/test_outputs.py:171: AssertionError: PIT feature mismatch on TXN-417376-00001: (1, 1, 3, 213014, 0, 1, 4, 0, 0, 0, 0, Decimal('0.000000'), 0, Decimal('0.000000'), 0, Decimal('0.000000')) != (0, 1, 3, 213014, 0, 1, 4, 0, 0, 0, 0, Deci",
+      "exit_code": 1,
+      "file": "app/stages/pit_features.py",
+      "module": "pit_features",
+      "mutant_id": "M07",
+      "status": "KILLED"
+    },
+    {
+      "description": "Shrink card_txn_cnt_24h lookback window from 24h to 12h",
+      "diff": "--- a/app/stages/pit_features.py\n+++ b/app/stages/pit_features.py\n@@ -24,3 +24,3 @@\n             PARTITION BY c.card_hash ORDER BY c.event_ts\n-            RANGE BETWEEN INTERVAL '24 hours' PRECEDING AND INTERVAL '1 microsecond' PRECEDING\n+            RANGE BETWEEN INTERVAL '12 hours' PRECEDING AND INTERVAL '1 microsecond' PRECEDING\n         )::int AS card_txn_cnt_24h,",
+      "duration_ms": 3360.01,
+      "evidence_line": "/tests/test_outputs.py:171: AssertionError: PIT feature mismatch on TXN-417376-00009: (0, 0, 1, 60929, 0, 0, 0, 0, 0, 0, 0, Decimal('0.000000'), 0, Decimal('0.000000'), 0, Decimal('0.000000')) != (0, 1, 1, 60929, 0, 0, 0, 0, 0, 0, 0, Decima",
+      "exit_code": 1,
+      "file": "app/stages/pit_features.py",
+      "module": "pit_features",
+      "mutant_id": "M08",
+      "status": "KILLED"
+    },
+    {
+      "description": "Shrink card_txn_cnt_7d lookback window from 7d to 6d",
+      "diff": "--- a/app/stages/pit_features.py\n+++ b/app/stages/pit_features.py\n@@ -28,3 +28,3 @@\n             PARTITION BY c.card_hash ORDER BY c.event_ts\n-            RANGE BETWEEN INTERVAL '7 days' PRECEDING AND INTERVAL '1 microsecond' PRECEDING\n+            RANGE BETWEEN INTERVAL '6 days' PRECEDING AND INTERVAL '1 microsecond' PRECEDING\n         )::int AS card_txn_cnt_7d,",
+      "duration_ms": 3266.9,
+      "evidence_line": "/tests/test_outputs.py:171: AssertionError: PIT feature mismatch on TXN-417376-00001: (0, 1, 1, 213014, 0, 1, 4, 0, 0, 0, 0, Decimal('0.000000'), 0, Decimal('0.000000'), 0, Decimal('0.000000')) != (0, 1, 3, 213014, 0, 1, 4, 0, 0, 0, 0, Deci",
+      "exit_code": 1,
+      "file": "app/stages/pit_features.py",
+      "module": "pit_features",
+      "mutant_id": "M09",
+      "status": "KILLED"
+    },
+    {
+      "description": "Include current transaction amount in card_amt_sum_24h",
+      "diff": "--- a/app/stages/pit_features.py\n+++ b/app/stages/pit_features.py\n@@ -32,3 +32,3 @@\n             PARTITION BY c.card_hash ORDER BY c.event_ts\n-            RANGE BETWEEN INTERVAL '24 hours' PRECEDING AND INTERVAL '1 microsecond' PRECEDING\n+            RANGE BETWEEN INTERVAL '24 hours' PRECEDING AND CURRENT ROW\n         ), 0)::bigint AS card_amt_sum_24h,",
+      "duration_ms": 2664.99,
+      "evidence_line": "/tests/test_outputs.py:171: AssertionError: PIT feature mismatch on TXN-417376-00001: (0, 1, 3, 376232, 0, 1, 4, 0, 0, 0, 0, Decimal('0.000000'), 0, Decimal('0.000000'), 0, Decimal('0.000000')) != (0, 1, 3, 213014, 0, 1, 4, 0, 0, 0, 0, Deci",
+      "exit_code": 1,
+      "file": "app/stages/pit_features.py",
+      "module": "pit_features",
+      "mutant_id": "M10",
+      "status": "KILLED"
+    },
+    {
+      "description": "Widen device_txn_cnt_1h lookback window from 1h to 2h",
+      "diff": "--- a/app/stages/pit_features.py\n+++ b/app/stages/pit_features.py\n@@ -36,3 +36,3 @@\n             PARTITION BY c.device_id ORDER BY c.event_ts\n-            RANGE BETWEEN INTERVAL '1 hour' PRECEDING AND INTERVAL '1 microsecond' PRECEDING\n+            RANGE BETWEEN INTERVAL '2 hours' PRECEDING AND INTERVAL '1 microsecond' PRECEDING\n         )::int AS device_txn_cnt_1h,",
+      "duration_ms": 2845.16,
+      "evidence_line": "/tests/test_outputs.py:171: AssertionError: PIT feature mismatch on TXN-417376-00120: (0, 0, 1, 0, 1, 1, 5, 0, 0, 0, 0, Decimal('0.000000'), 0, Decimal('0.000000'), 0, Decimal('0.000000')) != (0, 0, 1, 0, 0, 1, 5, 0, 0, 0, 0, Decimal('0.000",
+      "exit_code": 1,
+      "file": "app/stages/pit_features.py",
+      "module": "pit_features",
+      "mutant_id": "M11",
+      "status": "KILLED"
+    },
+    {
+      "description": "Leak simultaneous device 24h transactions via CURRENT ROW",
+      "diff": "--- a/app/stages/pit_features.py\n+++ b/app/stages/pit_features.py\n@@ -40,3 +40,3 @@\n             PARTITION BY c.device_id ORDER BY c.event_ts\n-            RANGE BETWEEN INTERVAL '24 hours' PRECEDING AND INTERVAL '1 microsecond' PRECEDING\n+            RANGE BETWEEN INTERVAL '24 hours' PRECEDING AND CURRENT ROW\n         )::int AS device_txn_cnt_24h,",
+      "duration_ms": 2830.07,
+      "evidence_line": "/tests/test_outputs.py:171: AssertionError: PIT feature mismatch on TXN-417376-00001: (0, 1, 3, 213014, 0, 2, 4, 0, 0, 0, 0, Decimal('0.000000'), 0, Decimal('0.000000'), 0, Decimal('0.000000')) != (0, 1, 3, 213014, 0, 1, 4, 0, 0, 0, 0, Deci",
+      "exit_code": 1,
+      "file": "app/stages/pit_features.py",
+      "module": "pit_features",
+      "mutant_id": "M12",
+      "status": "KILLED"
+    },
+    {
+      "description": "Widen ip_txn_cnt_7d lookback window from 7d to 14d",
+      "diff": "--- a/app/stages/pit_features.py\n+++ b/app/stages/pit_features.py\n@@ -56,3 +56,3 @@\n             PARTITION BY c.ip_address ORDER BY c.event_ts\n-            RANGE BETWEEN INTERVAL '7 days' PRECEDING AND INTERVAL '1 microsecond' PRECEDING\n+            RANGE BETWEEN INTERVAL '14 days' PRECEDING AND INTERVAL '1 microsecond' PRECEDING\n         )::int AS ip_txn_cnt_7d,",
+      "duration_ms": 3103.27,
+      "evidence_line": "/tests/test_outputs.py:171: AssertionError: PIT feature mismatch on TXN-417376-00003: (0, 0, 0, 0, 0, 0, 2, 0, 0, 1, 0, Decimal('0.000000'), 0, Decimal('0.000000'), 0, Decimal('0.000000')) != (0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, Decimal('0.000",
+      "exit_code": 1,
+      "file": "app/stages/pit_features.py",
+      "module": "pit_features",
+      "mutant_id": "M13",
+      "status": "KILLED"
+    },
+    {
+      "description": "Leak exact-timestamp boundary disputes via event_ts >= start_ts",
+      "diff": "--- a/app/stages/pit_features.py\n+++ b/app/stages/pit_features.py\n@@ -103,3 +103,3 @@\n       ON ac.card_hash = v.card_hash\n-     AND v.event_ts > ac.start_ts\n+     AND v.event_ts >= ac.start_ts\n      AND v.event_ts <= ac.end_ts",
+      "duration_ms": 3967.23,
+      "evidence_line": "/tests/test_outputs.py:171: AssertionError: PIT feature mismatch on TXN-417376-01834: (0, 0, 1, 0, 0, 1, 3, 0, 0, 0, 1, Decimal('0.142857'), 0, Decimal('0.000000'), 0, Decimal('0.000000')) != (0, 0, 1, 0, 0, 1, 3, 0, 0, 0, 0, Decimal('0.000",
+      "exit_code": 1,
+      "file": "app/stages/pit_features.py",
+      "module": "pit_features",
+      "mutant_id": "M14",
+      "status": "KILLED"
+    },
+    {
+      "description": "Remove future-dispute PIT cutoff on device_dispute_cnt_7d",
+      "diff": "--- a/app/stages/pit_features.py\n+++ b/app/stages/pit_features.py\n@@ -112,3 +112,3 @@\n       ON ac.device_id = v.device_id\n-     AND v.event_ts > ac.start_ts\n+     AND TRUE\n      AND v.event_ts <= ac.end_ts",
+      "duration_ms": 2866.71,
+      "evidence_line": "/tests/test_outputs.py:171: AssertionError: PIT feature mismatch on TXN-417376-00001: (0, 1, 3, 213014, 0, 1, 4, 0, 0, 0, 0, Decimal('0.000000'), 2, Decimal('0.285714'), 0, Decimal('0.000000')) != (0, 1, 3, 213014, 0, 1, 4, 0, 0, 0, 0, Deci",
+      "exit_code": 1,
+      "file": "app/stages/pit_features.py",
+      "module": "pit_features",
+      "mutant_id": "M15",
+      "status": "KILLED"
+    },
+    {
+      "description": "Count REVERSAL events as active chargebacks in dispute_cnt_7d",
+      "diff": "--- a/app/stages/pit_features.py\n+++ b/app/stages/pit_features.py\n@@ -95,3 +95,3 @@\n     FROM dispute_intervals\n-    WHERE dispute_type = 'CHARGEBACK'\n+    WHERE dispute_type IN ('CHARGEBACK', 'REVERSAL')\n       AND end_ts > start_ts",
+      "duration_ms": 2838.15,
+      "evidence_line": "/tests/test_outputs.py:171: AssertionError: PIT feature mismatch on TXN-417376-00061: (0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, Decimal('0.000000'), 1, Decimal('0.071429'), 0, Decimal('0.000000')) != (0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, Decimal('0.000",
+      "exit_code": 1,
+      "file": "app/stages/pit_features.py",
+      "module": "pit_features",
+      "mutant_id": "M16",
+      "status": "KILLED"
+    },
+    {
+      "description": "Overwrite archived label snapshot on re-run instead of preserving SHA-256",
+      "diff": "--- a/app/stages/dispute_labels.py\n+++ b/app/stages/dispute_labels.py\n@@ -152,4 +152,4 @@\n         if existing is not None:\n-            snapshots.append(_snapshot_row_to_dict(existing))\n-            continue\n+            cur.execute('DELETE FROM txn_fraud_labels WHERE cut_day = %s', (cut_day,))\n+            cur.execute('DELETE FROM label_snapshots WHERE cut_day = %s', (cut_day,))\n ",
+      "duration_ms": 5034.71,
+      "evidence_line": "/tests/api_assertions.py:56: AssertionError",
+      "exit_code": 1,
+      "file": "app/stages/dispute_labels.py",
+      "module": "dispute_labels",
+      "mutant_id": "M17",
+      "status": "KILLED"
+    },
+    {
+      "description": "Leak future T+60 disputes into T+15 maturity cut",
+      "diff": "--- a/app/stages/dispute_labels.py\n+++ b/app/stages/dispute_labels.py\n@@ -24,3 +24,3 @@\n       ON d.txn_id = c.txn_id\n-     AND d.reported_ts <= c.event_ts + make_interval(days => %s)\n+     AND d.reported_ts <= c.event_ts + make_interval(days => %s + 45)\n      AND d.reported_ts <= %s",
+      "duration_ms": 2965.7,
+      "evidence_line": "/tests/api_assertions.py:23: AssertionError",
+      "exit_code": 1,
+      "file": "app/stages/dispute_labels.py",
+      "module": "dispute_labels",
+      "mutant_id": "M18",
+      "status": "KILLED"
+    },
+    {
+      "description": "Misclassify REVERSAL dispute outcomes as FRAUD instead of REVERSED_LEGIT",
+      "diff": "--- a/app/stages/dispute_labels.py\n+++ b/app/stages/dispute_labels.py\n@@ -46,3 +46,3 @@\n         WHEN l.dispute_type = 'CHARGEBACK' THEN 'FRAUD'\n-        ELSE 'REVERSED_LEGIT'\n+        ELSE 'FRAUD'\n     END AS label_status,",
+      "duration_ms": 4591.43,
+      "evidence_line": "/tests/api_assertions.py:70: AssertionError",
+      "exit_code": 1,
+      "file": "app/stages/dispute_labels.py",
+      "module": "dispute_labels",
+      "mutant_id": "M19",
+      "status": "KILLED"
+    },
+    {
+      "description": "Select earliest instead of latest dispute event per transaction",
+      "diff": "--- a/app/stages/dispute_labels.py\n+++ b/app/stages/dispute_labels.py\n@@ -39,3 +39,3 @@\n     FROM eligible\n-    ORDER BY txn_id, reported_ts DESC, dispute_event_id DESC\n+    ORDER BY txn_id, reported_ts ASC, dispute_event_id ASC\n )",
+      "duration_ms": 4581.84,
+      "evidence_line": "/tests/api_assertions.py:70: AssertionError",
+      "exit_code": 1,
+      "file": "app/stages/dispute_labels.py",
+      "module": "dispute_labels",
+      "mutant_id": "M20",
+      "status": "KILLED"
+    },
+    {
+      "description": "Omit label_status from canonical snapshot_sha256 digest",
+      "diff": "--- a/app/stages/dispute_labels.py\n+++ b/app/stages/dispute_labels.py\n@@ -62,3 +62,3 @@\n     for txn_id, label_status, latest_id, evt_cnt in sorted(rows, key=lambda r: r[0]):\n-        line = f\"{txn_id}|{label_status}|{latest_id or ''}|{int(evt_cnt)}\\n\"\n+        line = f\"{txn_id}|{latest_id or ''}|{int(evt_cnt)}\\n\"\n         digest.update(line.encode(\"utf-8\"))",
+      "duration_ms": 2948.99,
+      "evidence_line": "/tests/api_assertions.py:23: AssertionError",
+      "exit_code": 1,
+      "file": "app/stages/dispute_labels.py",
+      "module": "dispute_labels",
+      "mutant_id": "M21",
+      "status": "KILLED"
+    },
+    {
+      "description": "Drop as_of_ts logical clock cutoff from dispute attribution query",
+      "diff": "--- a/app/stages/dispute_labels.py\n+++ b/app/stages/dispute_labels.py\n@@ -25,3 +25,3 @@\n      AND d.reported_ts <= c.event_ts + make_interval(days => %s)\n-     AND d.reported_ts <= %s\n+     AND (%s IS NOT NULL OR TRUE)\n ),",
+      "duration_ms": 2815.39,
+      "evidence_line": "/usr/local/lib/python3.12/site-packages/pg8000/core.py:835: pg8000.exceptions.DatabaseError: {'S': 'ERROR', 'V': 'ERROR', 'C': '42P18', 'M': 'could not determine data type of parameter $2', 'F': 'postgres.c', 'L': '742', 'R': 'pg_analyze_an",
+      "exit_code": 1,
+      "file": "app/stages/dispute_labels.py",
+      "module": "dispute_labels",
+      "mutant_id": "M22",
+      "status": "KILLED"
+    },
+    {
+      "description": "Remove ON CONFLICT clause from txn_pit_features upsert",
+      "diff": "--- a/app/stages/pit_features.py\n+++ b/app/stages/pit_features.py\n@@ -169,3 +169,3 @@\n ORDER BY v.txn_id ASC\n-ON CONFLICT (txn_id) DO UPDATE SET\n+-- broken replay\n     event_ts = EXCLUDED.event_ts,",
+      "duration_ms": 1991.39,
+      "evidence_line": "/usr/local/lib/python3.12/site-packages/pg8000/core.py:835: pg8000.exceptions.DatabaseError: {'S': 'ERROR', 'V': 'ERROR', 'C': '42601', 'M': 'syntax error at or near \"event_ts\"', 'P': '5956', 'F': 'scan.l', 'L': '1244', 'R': 'scanner_yyerro",
+      "exit_code": 1,
+      "file": "app/stages/pit_features.py",
+      "module": "pit_features",
+      "mutant_id": "M23",
+      "status": "KILLED"
+    },
+    {
+      "description": "Remove ON CONFLICT clause from pipeline_dlq upsert",
+      "diff": "--- a/app/stages/ingest.py\n+++ b/app/stages/ingest.py\n@@ -138,3 +138,3 @@\n         )\n-        ON CONFLICT (raw_id) DO UPDATE SET\n+        -- broken dlq replay\n             txn_id = EXCLUDED.txn_id,",
+      "duration_ms": 2076.48,
+      "evidence_line": "/usr/local/lib/python3.12/site-packages/pg8000/core.py:835: pg8000.exceptions.DatabaseError: {'S': 'ERROR', 'V': 'ERROR', 'C': '42601', 'M': 'syntax error at or near \"txn_id\"', 'P': '415', 'F': 'scan.l', 'L': '1244', 'R': 'scanner_yyerror'}",
+      "exit_code": 1,
+      "file": "app/stages/ingest.py",
+      "module": "ingest",
+      "mutant_id": "M24",
+      "status": "KILLED"
+    }
+  ],
+  "schema_version": "1.0",
+  "status": "PASS",
+  "summary": {
+    "budget_seconds": 120.0,
+    "elapsed_seconds": 79.94,
+    "kill_rate": 1.0,
+    "killed": 24,
+    "min_kill_rate": 0.9,
+    "survived": 0,
+    "total_mutants": 24
+  },
+  "task_id": "risk_cnp_feature_pipe_17376"
+}

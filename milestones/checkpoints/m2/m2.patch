@@ -1,0 +1,216 @@
+--- a/environment/app/stages/ingest.py
++++ b/environment/app/stages/ingest.py
+@@ -3,10 +3,26 @@
+ 
+ from __future__ import annotations
+ 
++import json
++import re
+ from datetime import datetime
+ from typing import Any
+ 
++from app.clock import get_clock, parse_utc_iso
++
+ VALID_CURRENCIES: frozenset[str] = frozenset({"USD", "EUR", "GBP", "CAD"})
++BIN_RE = re.compile(r"^[3456][0-9]{5}$")
++REQUIRED_ENTITY_FIELDS: tuple[str, ...] = (
++    "txn_id",
++    "card_hash",
++    "device_id",
++    "ip_address",
++    "merchant_id",
++)
++
++
++def _is_blank(val: Any) -> bool:
++    return not isinstance(val, str) or not val.strip()
+ 
+ 
+ def validate_raw_event(
+@@ -14,12 +30,121 @@
+     *,
+     as_of_ts: datetime,
+ ) -> tuple[dict[str, Any] | None, tuple[str, str] | None]:
+-    """Validate a raw CNP event dict against schema and virtual clock rules.
++    """Validate a raw CNP event dict in strict priority order.
+ 
+     Returns (clean_record, None) when valid, or (None, (error_code, error_detail))
+     when corrupt and eligible for quarantine in pipeline_dlq.
+     """
+-    raise NotImplementedError("M2 stage ingest.validate_raw_event not yet implemented")
++    for field in REQUIRED_ENTITY_FIELDS:
++        if _is_blank(row.get(field)):
++            return None, ("MISSING_ENTITY", f"missing or blank required field: {field}")
++
++    ts_raw = row.get("event_ts_raw")
++    if _is_blank(ts_raw):
++        return None, ("INVALID_TIMESTAMP", "missing event_ts_raw")
++    try:
++        event_ts = parse_utc_iso(str(ts_raw))
++    except ValueError as exc:
++        return None, ("INVALID_TIMESTAMP", str(exc))
++    if event_ts > as_of_ts:
++        return None, (
++            "INVALID_TIMESTAMP",
++            f"future timestamp {event_ts.isoformat()} > as_of {as_of_ts.isoformat()}",
++        )
++
++    card_bin = row.get("card_bin")
++    if not isinstance(card_bin, str) or not BIN_RE.match(card_bin):
++        return None, ("INVALID_BIN", f"invalid 6-digit payment BIN: {card_bin!r}")
++
++    currency = row.get("currency")
++    if not isinstance(currency, str) or currency not in VALID_CURRENCIES:
++        return None, ("INVALID_CURRENCY", f"unsupported ISO-4217 currency: {currency!r}")
++
++    amount_minor = row.get("amount_minor")
++    if isinstance(amount_minor, bool) or not isinstance(amount_minor, int) or amount_minor <= 0:
++        return None, ("INVALID_AMOUNT", f"amount_minor must be positive int: {amount_minor!r}")
++
++    clean = {
++        "txn_id": row["txn_id"].strip(),
++        "raw_id": int(row["raw_id"]),
++        "card_hash": row["card_hash"].strip(),
++        "card_bin": card_bin,
++        "device_id": row["device_id"].strip(),
++        "ip_address": row["ip_address"].strip(),
++        "merchant_id": row["merchant_id"].strip(),
++        "currency": currency,
++        "amount_minor": amount_minor,
++        "event_ts": event_ts,
++    }
++    return clean, None
++
++
++def _upsert_clean_batch(
++    cur: Any,
++    rows: list[dict[str, Any]],
++    ingested_at: datetime,
++) -> None:
++    if not rows:
++        return
++    serialized = [
++        {**r, "event_ts": r["event_ts"].isoformat()}
++        for r in rows
++    ]
++    cur.execute(
++        """
++        INSERT INTO clean_transactions (
++            txn_id, raw_id, card_hash, card_bin, device_id, ip_address,
++            merchant_id, currency, amount_minor, event_ts, ingested_at
++        )
++        SELECT
++            r.txn_id, r.raw_id, r.card_hash, r.card_bin, r.device_id, r.ip_address,
++            r.merchant_id, r.currency, r.amount_minor, r.event_ts, %s
++        FROM jsonb_to_recordset(%s::jsonb) AS r(
++            txn_id text, raw_id int, card_hash text, card_bin varchar(6),
++            device_id text, ip_address text, merchant_id text, currency varchar(3),
++            amount_minor bigint, event_ts timestamptz
++        )
++        ON CONFLICT (txn_id) DO UPDATE SET
++            card_hash = EXCLUDED.card_hash,
++            card_bin = EXCLUDED.card_bin,
++            device_id = EXCLUDED.device_id,
++            ip_address = EXCLUDED.ip_address,
++            merchant_id = EXCLUDED.merchant_id,
++            currency = EXCLUDED.currency,
++            amount_minor = EXCLUDED.amount_minor,
++            event_ts = EXCLUDED.event_ts,
++            ingested_at = EXCLUDED.ingested_at
++        """,
++        (ingested_at, json.dumps(serialized)),
++    )
++
++
++def _upsert_dlq_batch(
++    cur: Any,
++    rows: list[dict[str, Any]],
++    quarantined_at: datetime,
++) -> None:
++    if not rows:
++        return
++    cur.execute(
++        """
++        INSERT INTO pipeline_dlq (
++            raw_id, txn_id, error_code, error_detail, raw_payload, quarantined_at
++        )
++        SELECT
++            r.raw_id, r.txn_id, r.error_code, r.error_detail, r.raw_payload, %s
++        FROM jsonb_to_recordset(%s::jsonb) AS r(
++            raw_id int, txn_id text, error_code text, error_detail text, raw_payload jsonb
++        )
++        ON CONFLICT (raw_id) DO UPDATE SET
++            txn_id = EXCLUDED.txn_id,
++            error_code = EXCLUDED.error_code,
++            error_detail = EXCLUDED.error_detail,
++            raw_payload = EXCLUDED.raw_payload,
++            quarantined_at = EXCLUDED.quarantined_at
++        """,
++        (quarantined_at, json.dumps(rows, sort_keys=True)),
++    )
+ 
+ 
+ def run_ingest_stage(
+@@ -27,8 +152,57 @@
+     *,
+     as_of_ts: datetime | None = None,
+ ) -> dict[str, int]:
+-    """Validate all raw_cnp_events and idempotently upsert clean_transactions & pipeline_dlq.
+-
+-    Must enforce exact row conservation: input_rows == valid_rows + dlq_rows.
+-    """
+-    raise NotImplementedError("M2 stage ingest.run_ingest_stage not yet implemented")
++    """Validate all raw_cnp_events and idempotently upsert clean_transactions & pipeline_dlq."""
++    effective_ts = as_of_ts or get_clock().now()
++    cur = conn.cursor()
++    cur.execute(
++        """
++        SELECT raw_id, txn_id, card_hash, card_bin, device_id, ip_address,
++               merchant_id, currency, amount_minor, event_ts_raw, payload_json
++        FROM raw_cnp_events
++        ORDER BY raw_id ASC
++        """
++    )
++    fetched = cur.fetchall()
++
++    valid_rows: list[dict[str, Any]] = []
++    dlq_rows: list[dict[str, Any]] = []
++    for tup in fetched:
++        raw_dict = {
++            "raw_id": tup[0],
++            "txn_id": tup[1],
++            "card_hash": tup[2],
++            "card_bin": tup[3],
++            "device_id": tup[4],
++            "ip_address": tup[5],
++            "merchant_id": tup[6],
++            "currency": tup[7],
++            "amount_minor": tup[8],
++            "event_ts_raw": tup[9],
++        }
++        payload = tup[10] if isinstance(tup[10], dict) else raw_dict
++        clean, err = validate_raw_event(raw_dict, as_of_ts=effective_ts)
++        if clean is not None:
++            valid_rows.append(clean)
++        else:
++            assert err is not None
++            dlq_rows.append({
++                "raw_id": int(tup[0]),
++                "txn_id": str(tup[1] or ""),
++                "error_code": err[0],
++                "error_detail": err[1],
++                "raw_payload": payload,
++            })
++
++    _upsert_clean_batch(cur, valid_rows, effective_ts)
++    _upsert_dlq_batch(cur, dlq_rows, effective_ts)
++    cur.close()
++
++    input_count = len(fetched)
++    if input_count != len(valid_rows) + len(dlq_rows):
++        raise RuntimeError("DLQ row conservation violated during ingest stage")
++    return {
++        "input_rows": input_count,
++        "valid_rows": len(valid_rows),
++        "dlq_rows": len(dlq_rows),
++    }
